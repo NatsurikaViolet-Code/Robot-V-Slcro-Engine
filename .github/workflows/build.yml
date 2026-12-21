@@ -1,0 +1,100 @@
+name: Build Robot V-Slcro Engine (APK)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cari dan siapkan proyek
+        run: |
+          if [ ! -f settings.gradle.kts ] && [ ! -f settings.gradle ]; then
+            for z in *.zip; do
+              [ -f "$z" ] || continue
+              echo "Membuka $z"
+              unzip -q -o "$z" -d . || true
+              if [ -f settings.gradle.kts ]; then break; fi
+            done
+          fi
+          S=$(find . -maxdepth 4 \( -name 'settings.gradle.kts' -o -name 'settings.gradle' \) -not -path './.git/*' | head -1)
+          if [ -z "$S" ]; then
+            echo "Tidak ketemu settings.gradle.kts. Isi repo:"
+            ls -la
+            exit 1
+          fi
+          P=$(dirname "$S")
+          echo "Proyek ada di: $P"
+          echo "PROJECT_DIR=$P" >> "$GITHUB_ENV"
+
+      - name: Rapikan build.gradle.kts
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          sed -i '/androidResources {/,/^    }/d' app/build.gradle.kts || true
+          ls
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Siapkan Android SDK
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" "platforms;android-35" "build-tools;35.0.0" > /dev/null 2>&1 || true
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+
+      - name: Build APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: gradle assembleDebug --no-daemon --stacktrace --console=plain > build.log 2>&1
+
+      - name: Ringkasan hasil
+        if: always()
+        working-directory: ${{ env.PROJECT_DIR }}
+        run: |
+          {
+            echo '### Hasil build'
+            if ls app/build/outputs/apk/debug/*.apk >/dev/null 2>&1; then
+              echo 'BERHASIL. APK sudah dibuat.'
+            else
+              echo 'GAGAL. Baris error:'
+              echo '```'
+              grep -E '^e: |error:|What went wrong|Execution failed|Could not' -A4 build.log | head -60
+              echo '```'
+              echo 'Akhir log:'
+              echo '```'
+              tail -n 30 build.log
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Simpan log build
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-vslcro
+          path: ${{ env.PROJECT_DIR }}/build.log
+
+      - name: Simpan APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RobotVSlcroEngine-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
+
+      - name: Rilis APK (unduh langsung dari tab Releases)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: vslcro-terbaru
+          name: Robot V-Slcro Engine (terbaru)
+          files: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/*.apk
